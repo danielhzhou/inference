@@ -2,16 +2,16 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from models.attention import Attention
+from models.attention import Attention, AttentionBackend
 from models.config import ModelConfig
 from models.layers import RMSNorm, FeedForward, precompute_complex_exponential_freqs
 
 # transformer block
 class AttentionBlock(nn.Module):
-    def __init__(self, config: ModelConfig):
+    def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER):
         super().__init__()
 
-        self.attention = Attention(config=config)
+        self.attention = Attention(config=config, attention=attention)
         self.feed_forward = FeedForward(config.n_embd, config.multiple_of)
         self.attention_norm = RMSNorm(config.n_embd, config.eps)
         self.ffn_norm = RMSNorm(config.n_embd, config.eps)
@@ -23,7 +23,7 @@ class AttentionBlock(nn.Module):
         return x
 
 class Transformer(nn.Module):
-    def __init__(self, config: ModelConfig):
+    def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER):
         super().__init__()
         self.config = config
 
@@ -33,7 +33,7 @@ class Transformer(nn.Module):
 
         self.layers = nn.ModuleList()
         for _ in range(config.n_layers):
-            self.layers.append(AttentionBlock(config=config))
+            self.layers.append(AttentionBlock(config=config, attention=attention))
 
         self.norm = RMSNorm(config.n_embd, config.eps)
 

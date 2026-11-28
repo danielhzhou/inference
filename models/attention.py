@@ -1,4 +1,5 @@
-import os
+from enum import Enum
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -6,8 +7,12 @@ import torch.nn.functional as F
 from models.config import ModelConfig
 from models.layers import apply_rope
 
+class AttentionBackend(str, Enum):
+    EAGER = "eager"    # PyTorch, any device
+    TRITON = "triton"  # Triton paged-attention kernel for decode, CUDA
+
 class Attention(nn.Module):
-    def __init__(self, config: ModelConfig):
+    def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER):
         super().__init__()
         self.n_embd = config.n_embd
         self.n_heads = config.n_heads
@@ -16,6 +21,8 @@ class Attention(nn.Module):
         self.wq = nn.Linear(self.n_embd, self.n_heads * self.head_size, bias=False)
         self.wv = nn.Linear(self.n_embd, self.n_heads * self.head_size, bias=False)
         self.wo = nn.Linear(self.n_heads * self.head_size, self.n_embd, bias=False)
+
+        self.attention_fn = self._select_attention(attention)
 
     def forward(self, x, freqs_cis, start_positions, mask, request_ids, layer_id, kv_cache):
         B, T, C = x.shape
@@ -31,12 +38,20 @@ class Attention(nn.Module):
 
         query, key = apply_rope(query, key, freqs_cis=freqs_cis)
 
-        # cache token pos (T should be 1 for kv cache aware inference)
         kv_cache.write(request_ids, start_positions, layer_id, key, value)
 
+        out = self.attention_fn(query, kv_cache, request_ids, start_positions, layer_id, mask)
+   
+        # mix the heads
+        out = self.wo(out.reshape(B, T, C))
+
+        return out
+    
+    def _eager_attention(self, query, kv_cache, request_ids, start_positions, layer_id, mask):
+        # general
+        T = query.shape[1]
         end_positions = [start_positions[i] + T for i in range(len(start_positions))]
         key, value = kv_cache.read(request_ids, end_positions, layer_id)
-
         query = query.transpose(1, 2) # (B, 32, T, 128)
         key = key.transpose(1, 2)
         value = value.transpose(1, 2)
@@ -49,26 +64,18 @@ class Attention(nn.Module):
 
         out = wei @ value # (B, 32, T, 128)
         out = out.transpose(1, 2) # (B, T, 32, 128)
-        out = out.contiguous().view(B, T, C)
-        # mix the heads
-        out = self.wo(out)
-
         return out
+        
 
-try:
-    from kernels.paged_attention import paged_attention_decode
-except ImportError:
-    paged_attention_decode = None
+    def _triton_attention(self, query, kv_cache, request_ids, start_positions, layer_id, mask):
+        # decode only. if T > 1, call normal attention
+        if query.shape[1] > 1:
+            return self._eager_attention(query, kv_cache, request_ids, start_positions, layer_id, mask)
+        from kernels.paged_attention import paged_attention_decode
+        return paged_attention_decode(query, kv_cache, request_ids, start_positions, layer_id)
 
-def eager_attention(query, key, value, kv_cache, meta, layer_id):
-    # general
-    pass
-
-def triton_attention(query, key, value, kv_cache, meta, layer_id):
-    # decode only
-    pass
-
-def select_attention():
-    """Chosen once at import: Triton decode on CUDA, eager otherwise."""
-    pass 
-    
+    def _select_attention(self, attention: AttentionBackend):
+        # which implementation runs is decided by the caller
+        if AttentionBackend(attention) is AttentionBackend.TRITON:
+            return self._triton_attention
+        return self._eager_attention
