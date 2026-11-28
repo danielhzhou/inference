@@ -9,7 +9,11 @@ from transformers import AutoTokenizer
 
 from engine.paged_kv_cache import PagedKVCache
 from engine.request import InferenceRequest
-from models.llama import Transformer, device, head_size, max_batch_size, n_heads, n_layers
+from engine.config import EngineConfig
+from engine.device import choose_device
+
+from models.config import ModelConfig
+from models.llama import Transformer
 
 class FinishReason(Enum):
     EOS = 1
@@ -23,16 +27,21 @@ class FinishedRequest:
     request: InferenceRequest
 
 class InferenceEngine:
-    def __init__(self, weights):
-        self.model = Transformer()
+    def __init__(self, weights, model_config: ModelConfig, engine_config: EngineConfig, device=None):
+        if device is None:
+            self.device = choose_device()
+        else:
+            self.device = device
+        self.engine_config = engine_config
+        self.model = Transformer(config=model_config)
         self.model.load_state_dict(weights)
-        self.model = self.model.to(device)
+        self.model = self.model.to(self.device)
         model_dtype = next(self.model.parameters()).dtype
 
-        self.kv_cache = PagedKVCache(n_layers, n_heads, head_size, device, model_dtype)
+        self.kv_cache = PagedKVCache(model_config, self.device, model_dtype)
         self.waiting_queue = deque() # list of requests
         self.ids_to_process = set() # dedupe by id
-        self.processing_queue = [None] * max_batch_size
+        self.processing_queue = [None] * self.engine_config.max_batch_size
         self.curr_running_requests = 0
 
         self.tokenizer = AutoTokenizer.from_pretrained("meta-llama/Llama-2-7b-hf")
@@ -62,7 +71,7 @@ class InferenceEngine:
             remaining_tokens = len(request.prompt) - tokens_processed
             chunk_size = min(chunk_size, remaining_tokens)
             chunk = request.prompt[tokens_processed:tokens_processed + chunk_size]
-            chunk = torch.tensor(chunk, dtype=torch.long, device=device).unsqueeze(0)
+            chunk = torch.tensor(chunk, dtype=torch.long, device=self.device).unsqueeze(0)
 
             logits = self.model(chunk, [tokens_processed], [request.id], self.kv_cache)
 
@@ -92,7 +101,7 @@ class InferenceEngine:
             start_positions.append(request.num_cached)
             request_ids.append(request.id)
         
-        tokens = torch.tensor(tokens, dtype=torch.long, device=device)
+        tokens = torch.tensor(tokens, dtype=torch.long, device=self.device)
 
         logits = self.model(tokens, start_positions, request_ids, self.kv_cache)
         logits = logits[:, -1, :]
@@ -117,7 +126,7 @@ class InferenceEngine:
                 free_slots.append(i)
 
         # admit waiting requests
-        while self.curr_running_requests < max_batch_size and self.waiting_queue:
+        while self.curr_running_requests < self.engine_config.max_batch_size and self.waiting_queue:
             new_request = self.waiting_queue.popleft()
             if len(new_request.prompt) >= new_request.max_tokens:
                 print("prompt too large")

@@ -7,3 +7,9 @@ def choose_device():
         return "mps"
     else:
         return "cpu"
+
+def synchronize_helper(device):
+    if device == "cuda":
+        torch.cuda.synchronize()
+    elif device == "mps":
+        torch.mps.synchronize()

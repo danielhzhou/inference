@@ -3,16 +3,16 @@ import torch
 import torch.nn.functional as F
 
 class PagedKVCache:
-    def __init__(self, num_layers, n_heads, head_dim, device, dtype):
+    def __init__(self, model_config, device, dtype):
         # llama2 params
         self.page_map = defaultdict(list) # request -> page numbers of pages allocated
         self.total_bytes = 4 * 1024**3 # 4 GiB
-        self.num_layers = num_layers
-        self.n_heads = n_heads
-        self.head_dim = head_dim
+        self.n_layers = model_config.n_layers
+        self.n_heads = model_config.n_heads
+        self.head_size = model_config.head_size
         self.tokens_per_page = 16
 
-        self.page_size = self.tokens_per_page * self.num_layers * self.n_heads * self.head_dim * 2 * 2
+        self.page_size = self.tokens_per_page * self.n_layers * self.n_heads * self.head_size * 2 * 2
         self.num_pages = self.total_bytes // self.page_size
 
         # continuous batching
@@ -21,8 +21,8 @@ class PagedKVCache:
         self.free = set([i for i in range(self.num_pages)])
 
         # actual memory block
-        self.k_cache = torch.empty(self.num_pages, self.tokens_per_page, self.num_layers, self.n_heads, self.head_dim, dtype=dtype, device=device)
-        self.v_cache = torch.empty(self.num_pages, self.tokens_per_page, self.num_layers, self.n_heads, self.head_dim, dtype=dtype, device=device)
+        self.k_cache = torch.empty(self.num_pages, self.tokens_per_page, self.n_layers, self.n_heads, self.head_size, dtype=dtype, device=device)
+        self.v_cache = torch.empty(self.num_pages, self.tokens_per_page, self.n_layers, self.n_heads, self.head_size, dtype=dtype, device=device)
 
     def add_request(self, request_id):
         # init request
@@ -56,7 +56,7 @@ class PagedKVCache:
 
         if n_head != self.n_heads:
             raise ValueError("mismatch! num heads")
-        if head_size != self.head_dim:
+        if head_size != self.head_size:
             raise ValueError("mismatch! head dim")
         # write to the KV cache
         for b, request_id in enumerate(request_ids):

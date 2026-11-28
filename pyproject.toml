@@ -1,0 +1,21 @@
+[project]
+name = "inference-engine"
+version = "0.1.0"
+description = "Llama 2 inference engine from scratch: paged KV cache, continuous batching, Triton paged attention"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.8",
+    "transformers>=4.56",
+    "safetensors>=0.4",
+]
+
+[dependency-groups]
+bench = [
+    "modal",
+    "sentencepiece",
+]
+
+[tool.uv]
+# Not an installable package: run code from the repo root, e.g. `uv run python -m scripts.generate`.
+package = false

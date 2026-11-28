@@ -1,4 +1,3 @@
-
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,7 +7,7 @@ class ModelConfig:
     n_embd: int
     n_heads: int
     n_layers: int
-    eps: int
+    eps: float
     multiple_of: int
     vocab_size: int
     block_size: int = 4096 
