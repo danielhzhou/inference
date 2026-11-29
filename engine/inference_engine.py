@@ -45,7 +45,7 @@ class InferenceEngine:
         self.curr_running_requests = 0
 
         self.tokenizer = AutoTokenizer.from_pretrained("meta-llama/Llama-2-7b-hf")
-        self.prefill_chunk_size = 32
+        self.prefill_chunk_size = engine_config.prefill_chunk_size
 
     def add_request(self, request: InferenceRequest) -> None:
         if request.id in self.ids_to_process:
