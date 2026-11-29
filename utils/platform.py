@@ -1,5 +1,6 @@
 from enum import Enum
 import torch
+from functools import cache
 
 class AttentionBackend(str, Enum):
     EAGER = "eager"    # PyTorch, any device
@@ -14,9 +15,10 @@ def choose_device():
         return "cpu"
 
 def synchronize_helper(device):
-    if device == "cuda":
-        torch.cuda.synchronize()
-    elif device == "mps":
+    device = torch.device(device)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    elif device.type == "mps":
         torch.mps.synchronize()
 
 def choose_attention(device, attention: AttentionBackend | str | None = None) -> AttentionBackend:
@@ -32,6 +34,7 @@ def uses_compile(attention: AttentionBackend) -> bool:
     # compile if we are on CUDA (AttentionBackend == TRITON)
     return AttentionBackend(attention) is AttentionBackend.TRITON
 
+@cache
 def maybe_compile(fn, enabled):
     if enabled:
         return torch.compile(fn, dynamic=True, fullgraph=True)
