@@ -24,7 +24,7 @@ class Attention(nn.Module):
 
         self.attention_fn = self._select_attention(attention)
 
-    def forward(self, x, freqs_cis, start_positions, mask, request_ids, layer_id, kv_cache):
+    def forward(self, x, freqs_cis, mask, meta, layer_id, kv_cache):
         B, T, C = x.shape
 
         q = self.wq(x) # (B, T, 4096)
@@ -38,20 +38,18 @@ class Attention(nn.Module):
 
         query, key = apply_rope(query, key, freqs_cis=freqs_cis)
 
-        kv_cache.write(request_ids, start_positions, layer_id, key, value)
+        kv_cache.write(meta, layer_id, key, value)
 
-        out = self.attention_fn(query, kv_cache, request_ids, start_positions, layer_id, mask)
+        out = self.attention_fn(query, kv_cache, meta, layer_id, mask)
    
         # mix the heads
         out = self.wo(out.reshape(B, T, C))
 
         return out
     
-    def _eager_attention(self, query, kv_cache, request_ids, start_positions, layer_id, mask):
+    def _eager_attention(self, query, kv_cache, meta, layer_id, mask):
         # general
-        T = query.shape[1]
-        end_positions = [start_positions[i] + T for i in range(len(start_positions))]
-        key, value = kv_cache.read(request_ids, end_positions, layer_id)
+        key, value = kv_cache.read(meta, layer_id)
         query = query.transpose(1, 2) # (B, 32, T, 128)
         key = key.transpose(1, 2)
         value = value.transpose(1, 2)
@@ -67,12 +65,12 @@ class Attention(nn.Module):
         return out
         
 
-    def _triton_attention(self, query, kv_cache, request_ids, start_positions, layer_id, mask):
+    def _triton_attention(self, query, kv_cache, meta, layer_id, mask):
         # decode only. if T > 1, call normal attention
         if query.shape[1] > 1:
-            return self._eager_attention(query, kv_cache, request_ids, start_positions, layer_id, mask)
+            return self._eager_attention(query, kv_cache, meta, layer_id, mask)
         from kernels.paged_attention import paged_attention_decode
-        return paged_attention_decode(query, kv_cache, request_ids, start_positions, layer_id)
+        return paged_attention_decode(query, kv_cache, meta.request_ids, meta.start_positions, layer_id)
 
     def _select_attention(self, attention: AttentionBackend):
         # which implementation runs is decided by the caller

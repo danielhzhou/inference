@@ -1,7 +1,17 @@
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import List, Tuple
 import torch
-import torch.nn.functional as F
+
+@dataclass
+class StepMetadata:
+    request_ids: List[int]
+    start_positions: List[int]
+    positions: torch.Tensor
+    slots: torch.Tensor
+    key_slots: torch.Tensor
+    block_table: torch.Tensor
+    seq_lens: torch.Tensor
 
 class PagedKVCache:
     def __init__(self, model_config, device, dtype):
@@ -13,7 +23,7 @@ class PagedKVCache:
         self.head_size = model_config.head_size
         self.tokens_per_page = 16
 
-        self.page_size = self.tokens_per_page * self.n_layers * self.n_heads * self.head_size * 2 * 2
+        self.page_size = self.tokens_per_page * self.n_layers * self.n_heads * self.head_size * 2 * dtype.itemsize
         self.num_pages = self.total_bytes // self.page_size
         self.device = device
 
@@ -71,95 +81,53 @@ class PagedKVCache:
         block_table = torch.tensor(rows, device=self.device)
         return block_table
 
-    def write(self, request_ids: List[int], start_positions: List[int], layer_idx: int, key: torch.Tensor, value: torch.Tensor) -> None:
+    def prepare_step(self, request_ids: List[int], start_positions: List[int], num_tokens: int) -> StepMetadata:
         if not request_ids or len(request_ids) != len(start_positions):
             raise ValueError("expected matching, nonempty request ids and start positions")
-        B, T, n_head, head_size = key.shape
 
-        if n_head != self.n_heads:
-            raise ValueError("mismatch! num heads")
-        if head_size != self.head_size:
-            raise ValueError("mismatch! head dim")
-        # write to the KV cache
         for request_id, start in zip(request_ids, start_positions):
             if request_id not in self.page_map:
                 raise ValueError(f"request {request_id} does not exist")
-            pages_needed = (start + T + self.tokens_per_page - 1) // self.tokens_per_page # ceil
+            pages_needed = (start + num_tokens + self.tokens_per_page - 1) // self.tokens_per_page
             while len(self.page_map[request_id]) < pages_needed:
                 self._palloc(request_id)
 
         block_table = self._create_block_table(request_ids)
-        positions = torch.tensor(start_positions, device=self.device)[:, None] + torch.arange(T, device=self.device)[None, :]
-        logical_page = positions // self.tokens_per_page                    
-        physical_pages = torch.gather(block_table, 1, logical_page)
-        offset = positions % self.tokens_per_page
+        starts = torch.tensor(start_positions, dtype=torch.long, device=self.device)
+        positions = starts[:, None] + torch.arange(num_tokens, device=self.device)[None, :]
+        physical_pages = torch.gather(block_table, 1, positions // self.tokens_per_page)
+        slots = (physical_pages * self.tokens_per_page + positions % self.tokens_per_page).flatten()
 
-        slots = (physical_pages * self.tokens_per_page + offset).flatten()
-        self.k_flat[slots, layer_idx] = key.reshape(B * T, n_head, head_size)
-        self.v_flat[slots, layer_idx] = value.reshape(B * T, n_head, head_size)
-            
+        seq_lens = starts + num_tokens
+        max_seq_len = max(start_positions) + num_tokens
+        key_positions = torch.arange(max_seq_len, device=self.device).expand(len(request_ids), -1)
+        key_pages = torch.gather(block_table, 1, key_positions // self.tokens_per_page)
+        key_slots = key_pages * self.tokens_per_page + key_positions % self.tokens_per_page
+        key_slots = torch.where(key_positions < seq_lens[:, None], key_slots, 0)
 
-            # for t in range(T):
-            #     token_pos = start_positions[b] + t
+        return StepMetadata(
+            request_ids=request_ids,
+            start_positions=start_positions,
+            positions=positions,
+            slots=slots,
+            key_slots=key_slots,
+            block_table=block_table,
+            seq_lens=seq_lens.int(),
+        )
 
-            #     logical_page = token_pos // self.tokens_per_page
-            #     offset = token_pos % self.tokens_per_page
+    def write(self, meta: StepMetadata, layer_idx: int, key: torch.Tensor, value: torch.Tensor) -> None:
+        B, T, n_head, head_size = key.shape
+        if n_head != self.n_heads:
+            raise ValueError("mismatch! num heads")
+        if head_size != self.head_size:
+            raise ValueError("mismatch! head dim")
 
-            #     while logical_page >= len(self.page_map[request_id]):
-            #         self._palloc(request_id)
+        self.k_flat[meta.slots, layer_idx] = key.reshape(B * T, n_head, head_size)
+        self.v_flat[meta.slots, layer_idx] = value.reshape(B * T, n_head, head_size)
 
-            #     physical_page = self.page_map[request_id][logical_page]
+    def read(self, meta: StepMetadata, layer_idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        return self.k_flat[meta.key_slots, layer_idx], self.v_flat[meta.key_slots, layer_idx]
 
-            #     self.k_cache[physical_page, offset, layer_idx] = key[b, t]
-            #     self.v_cache[physical_page, offset, layer_idx] = value[b, t]
-
-    def read(self, request_ids: List[int], seq_lens: List[int], layer_idx) -> Tuple[torch.Tensor, torch.Tensor]:
-        # returns tuple of (keys, vals)
-        if not request_ids or len(request_ids) != len(seq_lens):
-            raise ValueError("expected matching, nonempty request_ids and seq_lens")
-        max_len = max(seq_lens)
-        padded_keys = []
-        padded_vals = []
-        for b, request_id in enumerate(request_ids):
-
-            if request_id not in self.page_map:
-                raise ValueError("request does not exist")
-
-            if seq_lens[b] <= 0:
-                raise ValueError(f"seq_len at batch idx {b} must be positive")
-
-            tokens_left = seq_lens[b]
-            k = []
-            v = []
-
-            for physical_page in self.page_map[request_id]:
-                if tokens_left <= 0:
-                    break
-
-                tokens_to_read = min(self.tokens_per_page, tokens_left)
-
-                k.append(self.k_cache[physical_page, :tokens_to_read, layer_idx])
-                v.append(self.v_cache[physical_page, :tokens_to_read, layer_idx])
-
-                tokens_left -= tokens_to_read
-
-            if tokens_left > 0:
-                raise ValueError("not enough KV tokens allocated")
-
-            key = torch.cat(k, dim=0)
-            val = torch.cat(v, dim=0)
-
-            pad_len = max_len - key.shape[0]
-            padded_key = F.pad(key, (0, 0, 0, 0, 0, pad_len))
-            padded_keys.append(padded_key)
-            padded_val = F.pad(val, (0, 0, 0, 0, 0, pad_len))
-            padded_vals.append(padded_val)
-
-        keys = torch.stack(padded_keys, dim=0)
-        vals = torch.stack(padded_vals, dim=0)
-
-        return (keys, vals)
-            
     def get_page_table(self, request_id):
         # return page table for this request
         if request_id not in self.page_map:

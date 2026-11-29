@@ -16,9 +16,9 @@ class AttentionBlock(nn.Module):
         self.attention_norm = RMSNorm(config.n_embd, config.eps)
         self.ffn_norm = RMSNorm(config.n_embd, config.eps)
 
-    def forward(self, x, freqs_cis, start_positions, mask, request_ids, layer_id, kv_cache):
+    def forward(self, x, freqs_cis, mask, meta, layer_id, kv_cache):
         # residual connections
-        x = x + self.attention(self.attention_norm(x), freqs_cis, start_positions, mask, request_ids, layer_id, kv_cache)
+        x = x + self.attention(self.attention_norm(x), freqs_cis, mask, meta, layer_id, kv_cache)
         x = x + self.feed_forward(self.ffn_norm(x))
         return x
 
@@ -43,10 +43,9 @@ class Transformer(nn.Module):
     def forward(self, input, start_positions, request_ids, kv_cache):
         B, T = input.shape
 
-        starts = torch.as_tensor(start_positions, dtype=torch.long, device=input.device)
-        offsets = torch.arange(T, device=input.device)
-
-        positions = starts[:, None] + offsets[None, :]
+        # prepare kv cache read / write metadata
+        meta = kv_cache.prepare_step(request_ids, start_positions, T)
+        positions = meta.positions
         freqs_cis = self.freqs_cis[positions]
         tok_emb = self.tok_embeddings(input)
 
@@ -57,7 +56,7 @@ class Transformer(nn.Module):
         mask = mask.unsqueeze(1)
 
         for layer_id, layer in enumerate(self.layers):
-            tok_emb = layer(tok_emb, freqs_cis, start_positions, mask, request_ids, layer_id, kv_cache)
+            tok_emb = layer(tok_emb, freqs_cis, mask, meta, layer_id, kv_cache)
 
         tok_emb = self.norm(tok_emb)
         final = self.output(tok_emb)
