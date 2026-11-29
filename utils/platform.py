@@ -1,6 +1,7 @@
 from enum import Enum
-import torch
 from functools import cache
+
+import torch
 
 class AttentionBackend(str, Enum):
     EAGER = "eager"    # PyTorch, any device

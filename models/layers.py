@@ -2,21 +2,39 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from utils.platform import maybe_compile
+
+# RMSNorm
+def rms_norm(x, weight, eps):
+    xf = x.float()
+    norm = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)
+    norm = norm.type_as(x)
+    return norm * weight
+
+def add_rms_norm(x, residual, weight, eps):
+    # the residual add and the norm in one function, so compiling fuses them into one kernel
+    x = x + residual
+    return rms_norm(x, weight, eps), x
+
 class RMSNorm(nn.Module):
-    def __init__(self, n_embd, eps):
+    def __init__(self, n_embd, eps, compiled=False):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(n_embd))
         self.eps = eps
+        self.norm = maybe_compile(rms_norm, compiled)
+        self.add_norm = maybe_compile(add_rms_norm, compiled)
 
-    def norm(self, x):
-        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps)
+    def forward(self, x, residual=None):
+        if residual is None:
+            return self.norm(x, self.weight, self.eps)
+        return self.add_norm(x, residual, self.weight, self.eps)
 
-    def forward(self, x):
-        output = self.norm(x.float()).type_as(x)
-        return output * self.weight
+# SwiGLU
+def silu_mul(gate, values):
+    return F.silu(gate) * values
 
 class FeedForward(nn.Module):
-    def __init__(self, n_embd, multiple_of):
+    def __init__(self, n_embd, multiple_of, compiled=False):
         super().__init__()
         hidden_dim = int(n_embd * 8 / 3)
         hidden_dim = multiple_of * ((hidden_dim + multiple_of - 1) // multiple_of)
@@ -24,12 +42,10 @@ class FeedForward(nn.Module):
         self.w1 = nn.Linear(n_embd, hidden_dim, bias=False)
         self.w2 = nn.Linear(hidden_dim, n_embd, bias=False)
         self.w3 = nn.Linear(n_embd, hidden_dim, bias=False)
+        self.act = maybe_compile(silu_mul, compiled)
 
     def forward(self, x):
-        gate = F.silu(self.w1(x))
-        values = self.w3(x)
-
-        return self.w2(gate * values)
+        return self.w2(self.act(self.w1(x), self.w3(x)))
 
 # RoPE
 def precompute_complex_exponential_freqs(head_size, end, theta = 10000.0):
@@ -51,16 +67,14 @@ def precompute_complex_exponential_freqs(head_size, end, theta = 10000.0):
     freqs_cis = torch.polar(torch.ones_like(freqs), freqs) # complex num for rotation
     return freqs_cis
 
-# allow pytorch broadcasts
-def reshape_for_broadcast(freqs_cis):
-    return freqs_cis.unsqueeze(2)
-
 def apply_rope(query, key, freqs_cis):
-    q = torch.view_as_complex(query.float().reshape(*query.shape[:-1], -1, 2))
-    k = torch.view_as_complex(key.float().reshape(*key.shape[:-1], -1, 2))
-    # allow pytorch to broadcast the tensor
-    freqs_cis = reshape_for_broadcast(freqs_cis) 
-    # perform rotation
-    q_out = torch.view_as_real(q * freqs_cis).flatten(3)
-    k_out = torch.view_as_real(k * freqs_cis).flatten(3)
-    return q_out.type_as(query), k_out.type_as(key)    
+    cos = freqs_cis[..., 0].unsqueeze(2) # (B, T, 1, head_size / 2), broadcast over heads
+    sin = freqs_cis[..., 1].unsqueeze(2)
+
+    def rotate(x):
+        pairs = x.float().unflatten(-1, (-1, 2)) # adjacent pairs
+        x0, x1 = pairs[..., 0], pairs[..., 1]
+        rotated = torch.stack((x0 * cos - x1 * sin, x0 * sin + x1 * cos), dim=-1)
+        return rotated.flatten(3).type_as(x)
+
+    return rotate(query), rotate(key)

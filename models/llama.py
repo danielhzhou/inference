@@ -5,28 +5,33 @@ import torch.nn.functional as F
 from models.attention import Attention
 from models.config import ModelConfig
 from models.layers import RMSNorm, FeedForward, precompute_complex_exponential_freqs
-from utils.platform import AttentionBackend
+from utils.platform import AttentionBackend, uses_compile
 
 # transformer block
 class AttentionBlock(nn.Module):
-    def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER):
+    def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER, compiled=False):
         super().__init__()
 
-        self.attention = Attention(config=config, attention=attention)
-        self.feed_forward = FeedForward(config.n_embd, config.multiple_of)
-        self.attention_norm = RMSNorm(config.n_embd, config.eps)
-        self.ffn_norm = RMSNorm(config.n_embd, config.eps)
+        self.attention = Attention(config=config, attention=attention, compiled=compiled)
+        self.feed_forward = FeedForward(config.n_embd, config.multiple_of, compiled=compiled)
+        self.attention_norm = RMSNorm(config.n_embd, config.eps, compiled=compiled)
+        self.ffn_norm = RMSNorm(config.n_embd, config.eps, compiled=compiled)
 
-    def forward(self, x, freqs_cis, mask, meta, layer_id, kv_cache):
-        # residual connections
-        x = x + self.attention(self.attention_norm(x), freqs_cis, mask, meta, layer_id, kv_cache)
-        x = x + self.feed_forward(self.ffn_norm(x))
-        return x
+    def forward(self, x, residual, freqs_cis, mask, meta, layer_id, kv_cache):
+        if residual is None:
+            residual = x
+            h = self.attention_norm(x)
+        else:
+            h, residual = self.attention_norm(x, residual)
+        h = self.attention(h, freqs_cis, mask, meta, layer_id, kv_cache)
+        h, residual = self.ffn_norm(h, residual)
+        return self.feed_forward(h), residual
 
 class Transformer(nn.Module):
     def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER):
         super().__init__()
         self.config = config
+        self.compiled = uses_compile(attention)
 
         freqs_cis = precompute_complex_exponential_freqs(config.head_size, config.block_size)
         self.register_buffer("freqs_cis", freqs_cis, persistent=False)
@@ -34,9 +39,9 @@ class Transformer(nn.Module):
 
         self.layers = nn.ModuleList()
         for _ in range(config.n_layers):
-            self.layers.append(AttentionBlock(config=config, attention=attention))
+            self.layers.append(AttentionBlock(config=config, attention=attention, compiled=self.compiled))
 
-        self.norm = RMSNorm(config.n_embd, config.eps)
+        self.norm = RMSNorm(config.n_embd, config.eps, compiled=self.compiled)
 
         self.output = nn.Linear(config.n_embd, config.vocab_size, bias=False)
     
@@ -47,7 +52,7 @@ class Transformer(nn.Module):
         # prepare kv cache read / write metadata
         meta = kv_cache.prepare_step(request_ids, start_positions, T)
         positions = meta.positions
-        freqs_cis = self.freqs_cis[positions]
+        freqs_cis = torch.view_as_real(self.freqs_cis[positions]) # (cos, sin) pairs, shared by every layer
         tok_emb = self.tok_embeddings(input)
 
         max_context_length = max(start_positions) + T
@@ -56,9 +61,10 @@ class Transformer(nn.Module):
         mask = key_positions[None, None, :] <= positions[:, :, None] # (B, T, max_context_length)
         mask = mask.unsqueeze(1)
 
+        residual = None
         for layer_id, layer in enumerate(self.layers):
-            tok_emb = layer(tok_emb, freqs_cis, mask, meta, layer_id, kv_cache)
+            tok_emb, residual = layer(tok_emb, residual, freqs_cis, mask, meta, layer_id, kv_cache)
 
-        tok_emb = self.norm(tok_emb)
+        tok_emb, _ = self.norm(tok_emb, residual)
         final = self.output(tok_emb)
         return final

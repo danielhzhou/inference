@@ -4,10 +4,10 @@ import torch.nn.functional as F
 
 from models.config import ModelConfig
 from models.layers import apply_rope
-from utils.platform import AttentionBackend
+from utils.platform import AttentionBackend, maybe_compile
 
 class Attention(nn.Module):
-    def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER):
+    def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER, compiled=False):
         super().__init__()
         self.n_embd = config.n_embd
         self.n_heads = config.n_heads
@@ -18,6 +18,7 @@ class Attention(nn.Module):
         self.wo = nn.Linear(self.n_heads * self.head_size, self.n_embd, bias=False)
 
         self.attention_fn = self._select_attention(attention)
+        self.rope = maybe_compile(apply_rope, compiled)
 
     def forward(self, x, freqs_cis, mask, meta, layer_id, kv_cache):
         B, T, C = x.shape
@@ -31,7 +32,7 @@ class Attention(nn.Module):
         key = k.view(B, T, self.n_heads, self.head_size)
         value = v.view(B, T, self.n_heads, self.head_size)
 
-        query, key = apply_rope(query, key, freqs_cis=freqs_cis)
+        query, key = self.rope(query, key, freqs_cis)
 
         kv_cache.write(meta, layer_id, key, value)
 
