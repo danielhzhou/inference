@@ -1,7 +1,7 @@
 [project]
 name = "inference-engine"
 version = "0.1.0"
-description = "Llama 2 inference engine from scratch: paged KV cache, continuous batching, Triton paged attention"
+description = "Llama 2 inference engine from scratch"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
