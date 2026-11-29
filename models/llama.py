@@ -2,9 +2,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from models.attention import Attention, AttentionBackend
+from models.attention import Attention
 from models.config import ModelConfig
 from models.layers import RMSNorm, FeedForward, precompute_complex_exponential_freqs
+from utils.platform import AttentionBackend
 
 # transformer block
 class AttentionBlock(nn.Module):

@@ -1,15 +1,10 @@
-from enum import Enum
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from models.config import ModelConfig
 from models.layers import apply_rope
-
-class AttentionBackend(str, Enum):
-    EAGER = "eager"    # PyTorch, any device
-    TRITON = "triton"  # Triton paged-attention kernel for decode, CUDA
+from utils.platform import AttentionBackend
 
 class Attention(nn.Module):
     def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER):

@@ -8,8 +8,7 @@ from models.loader import load_model
 
 from engine.paged_kv_cache import PagedKVCache
 from engine.config import EngineConfig
-from engine.device import choose_device
-from engine.device import synchronize_helper
+from utils.platform import choose_device, synchronize_helper
 
 if __name__ == "__main__":
     model_dtype = torch.float16

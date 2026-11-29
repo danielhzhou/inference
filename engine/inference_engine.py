@@ -10,10 +10,10 @@ from transformers import AutoTokenizer
 from engine.paged_kv_cache import PagedKVCache
 from engine.request import InferenceRequest
 from engine.config import EngineConfig
-from engine.device import choose_device
 
 from models.config import ModelConfig
 from models.llama import Transformer
+from utils.platform import choose_device
 
 class FinishReason(Enum):
     EOS = 1

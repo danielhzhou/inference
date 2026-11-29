@@ -4,9 +4,9 @@ from pathlib import Path
 
 import torch
 
-from models.attention import AttentionBackend
 from models.config import ModelConfig
 from models.llama import Transformer
+from utils.platform import AttentionBackend, choose_attention
 
 META_WEIGHTS_FILE = "consolidated.00.pth"
 META_PARAMS_FILE = "params.json"
@@ -19,15 +19,6 @@ def default_dtype(dtype: torch.dtype):
         yield
     finally:
         torch.set_default_dtype(previous)
-
-def choose_attention(device, attention: AttentionBackend | str | None = None) -> AttentionBackend:
-    device = torch.device(device)
-    if attention is None:
-        return AttentionBackend.TRITON if device.type == "cuda" else AttentionBackend.EAGER
-    attention = AttentionBackend(attention)
-    if attention is AttentionBackend.TRITON and device.type != "cuda":
-        raise ValueError(f"the Triton attention kernel needs CUDA, got {device.type}")
-    return attention
 
 def load_model(ckpt_dir, device, dtype, checkpoint_ignore_keys: Iterable[str] = (), attention: AttentionBackend | str | None = None) -> tuple[Transformer, ModelConfig]:
     path = Path(ckpt_dir)
