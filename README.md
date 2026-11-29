@@ -17,7 +17,8 @@ Llama 2 7B built from scratch in PyTorch, with a serving scheduler, continuous b
 - [paged_kv_cache.py](engine/paged_kv_cache.py): KV page allocation and storage.
 - [request.py](engine/request.py): `InferenceRequest`.
 - [config.py](engine/config.py): `EngineConfig` (batch size, sequence length, prefill chunk size).
-- [device.py](engine/device.py): device selection and synchronization.
+
+**[utils/platform.py](utils/platform.py)**: device and backend choices: device selection and synchronization, attention backend selection, and the torch.compile policy.
 
 **[kernels/paged_attention.py](kernels/paged_attention.py)**: Triton decode attention with direct KV-page access and online softmax.
 
