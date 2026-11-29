@@ -78,7 +78,7 @@ class PagedKVCache:
             padded = pages + [0] * (pad_length - len(self.page_map[request_id]))
             rows.append(padded)
 
-        block_table = torch.tensor(rows, device=self.device)
+        block_table = torch.tensor(rows, dtype=torch.int32, device=self.device)
         return block_table
 
     def prepare_step(self, request_ids: List[int], start_positions: List[int], num_tokens: int) -> StepMetadata:

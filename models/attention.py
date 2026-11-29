@@ -70,7 +70,7 @@ class Attention(nn.Module):
         if query.shape[1] > 1:
             return self._eager_attention(query, kv_cache, meta, layer_id, mask)
         from kernels.paged_attention import paged_attention_decode
-        return paged_attention_decode(query, kv_cache, meta.request_ids, meta.start_positions, layer_id)
+        return paged_attention_decode(query, kv_cache, meta.block_table, meta.seq_lens, layer_id)
 
     def _select_attention(self, attention: AttentionBackend):
         # which implementation runs is decided by the caller

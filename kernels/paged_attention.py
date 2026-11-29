@@ -3,7 +3,7 @@ import triton
 import triton.language as tl
 
 @triton.jit
-def _paged_attention_decode_kernel(Q, K_CACHE, V_CACHE, BLOCK_TABLE, SEQ_LENS, OUT, layer_idx, S_PAGE: tl.constexpr, S_TOKEN: tl.constexpr, S_LAYER: tl.constexpr, S_HEAD: tl.constexpr, S_DIM: tl.constexpr, NUM_HEADS: tl.constexpr, HEAD_DIM: tl.constexpr, PAGE_SIZE: tl.constexpr, TABLE_WIDTH: tl.constexpr, SCALE: tl.constexpr):
+def _paged_attention_decode_kernel(Q, K_CACHE, V_CACHE, BLOCK_TABLE, SEQ_LENS, OUT, layer_idx, S_PAGE: tl.constexpr, S_TOKEN: tl.constexpr, S_LAYER: tl.constexpr, S_HEAD: tl.constexpr, S_DIM: tl.constexpr, NUM_HEADS: tl.constexpr, HEAD_DIM: tl.constexpr, PAGE_SIZE: tl.constexpr, TABLE_STRIDE, SCALE: tl.constexpr):
     batch_idx = tl.program_id(0)
     head_idx= tl.program_id(1)
 
@@ -19,7 +19,7 @@ def _paged_attention_decode_kernel(Q, K_CACHE, V_CACHE, BLOCK_TABLE, SEQ_LENS, O
     num_pages=tl.cdiv(seq_len, PAGE_SIZE)
 
     for logical_page in range(num_pages):
-        physical_page = tl.load(BLOCK_TABLE + batch_idx * TABLE_WIDTH + logical_page).to(tl.int64)
+        physical_page = tl.load(BLOCK_TABLE + batch_idx * TABLE_STRIDE + logical_page).to(tl.int64)
         token_positions = logical_page * PAGE_SIZE + page_offsets
         valid_tokens = token_positions < seq_len
 
@@ -44,12 +44,11 @@ def _paged_attention_decode_kernel(Q, K_CACHE, V_CACHE, BLOCK_TABLE, SEQ_LENS, O
 
 
 @torch.inference_mode()
-def paged_attention_decode(query, kv_cache, request_ids, start_positions, layer_idx):
+def paged_attention_decode(query, kv_cache, block_table, seq_lens, layer_idx):
     assert query.ndim == 4
     B, T, H, D = query.shape
     assert B > 0 and T == 1
-    assert len(request_ids) == len(start_positions) == B
-    assert all(position >= 0 for position in start_positions)
+    assert block_table.ndim == 2 and block_table.shape[0] == seq_lens.shape[0] == B
     assert query.is_cuda, "Requires a supported Triton GPU backend"
 
     k_cache = kv_cache.k_cache
@@ -67,21 +66,10 @@ def paged_attention_decode(query, kv_cache, request_ids, start_positions, layer_
     assert D > 0 and (D & (D - 1)) == 0
     assert page_size > 0 and (page_size & (page_size - 1)) == 0
 
-    q = query[:, 0].contiguous()
-    seq_lens = [position + 1 for position in start_positions]
-    page_rows = []
-    for request_id, seq_len in zip(request_ids, seq_lens):
-        required_pages = (seq_len + page_size - 1) // page_size
-        pages = kv_cache.page_map[request_id]
-        assert len(pages) >= required_pages
-        row=pages[:required_pages]
-        assert all(0 <= page < num_physical_pages for page in row)
-        page_rows.append(row)
+    assert block_table.device == seq_lens.device == query.device
 
-    table_width = max(len(row) for row in page_rows)
-    block_table = torch.tensor([row + [-1] * (table_width - len(row)) for row in page_rows], dtype=torch.int32, device=q.device)
-    seq_lens_tensor = torch.tensor(seq_lens, dtype = torch.int32, device=q.device)
+    q = query[:, 0].contiguous()
     out = torch.empty_like(q)
 
-    _paged_attention_decode_kernel[(B, H)](q, k_cache, v_cache, block_table, seq_lens_tensor, out, layer_idx, *k_cache.stride(), NUM_HEADS=H, HEAD_DIM=D, PAGE_SIZE=page_size, TABLE_WIDTH=table_width, SCALE=D**-0.5, num_warps=4)
+    _paged_attention_decode_kernel[(B, H)](q, k_cache, v_cache, block_table, seq_lens, out, layer_idx, *k_cache.stride(), NUM_HEADS=H, HEAD_DIM=D, PAGE_SIZE=page_size, TABLE_STRIDE=block_table.stride(0), SCALE=D**-0.5, num_warps=4)
     return out.unsqueeze(1)
