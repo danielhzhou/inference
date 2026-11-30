@@ -46,7 +46,7 @@ class Transformer(nn.Module):
         self.output = nn.Linear(config.n_embd, config.vocab_size, bias=False)
     
     @torch.inference_mode()
-    def forward(self, input, start_positions, request_ids, kv_cache):
+    def forward(self, input, start_positions, request_ids, kv_cache, last_position_only=True):
         B, T = input.shape
 
         # prepare kv cache read / write metadata
@@ -65,6 +65,9 @@ class Transformer(nn.Module):
         for layer_id, layer in enumerate(self.layers):
             tok_emb, residual = layer(tok_emb, residual, freqs_cis, mask, meta, layer_id, kv_cache)
 
+        # for prefill, skip logits of intermediate tokens
+        if last_position_only:
+            tok_emb, residual = tok_emb[:, -1:], residual[:, -1:]
         tok_emb, _ = self.norm(tok_emb, residual)
         final = self.output(tok_emb)
         return final
