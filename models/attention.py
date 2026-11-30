@@ -61,10 +61,19 @@ class Attention(nn.Module):
         return out
         
 
+    def _sdpa_attention(self, query, kv_cache, meta, layer_id, mask):
+        key, value = kv_cache.read(meta, layer_id)
+        query, key, value = query.transpose(1, 2), key.transpose(1, 2), value.transpose(1, 2)
+        if max(meta.start_positions) == 0:
+            out = F.scaled_dot_product_attention(query, key, value, is_causal=True)
+        else:
+            out = F.scaled_dot_product_attention(query, key, value, attn_mask=mask)
+        return out.transpose(1, 2) # (B, T, 32, 128)
+
     def _triton_attention(self, query, kv_cache, meta, layer_id, mask):
-        # decode only. if T > 1, call normal attention
+        # decode only. if T > 1, call SDPA
         if query.shape[1] > 1:
-            return self._eager_attention(query, kv_cache, meta, layer_id, mask)
+            return self._sdpa_attention(query, kv_cache, meta, layer_id, mask)
         from kernels.paged_attention import paged_attention_decode
         return paged_attention_decode(query, kv_cache, meta.block_table, meta.seq_lens, layer_id)
 
