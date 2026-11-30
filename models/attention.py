@@ -4,10 +4,10 @@ import torch.nn.functional as F
 
 from models.config import ModelConfig
 from models.layers import apply_rope
-from utils.platform import AttentionBackend, maybe_compile
+from utils.platform import AttentionBackend
 
 class Attention(nn.Module):
-    def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER, compiled=False):
+    def __init__(self, config: ModelConfig, attention: AttentionBackend = AttentionBackend.EAGER):
         super().__init__()
         self.n_embd = config.n_embd
         self.n_heads = config.n_heads
@@ -18,7 +18,6 @@ class Attention(nn.Module):
         self.wo = nn.Linear(self.n_heads * self.head_size, self.n_embd, bias=False)
 
         self.attention_fn = self._select_attention(attention)
-        self.rope = maybe_compile(apply_rope, compiled)
 
     def forward(self, x, freqs_cis, mask, meta, layer_id, kv_cache):
         B, T, C = x.shape
@@ -32,7 +31,7 @@ class Attention(nn.Module):
         key = k.view(B, T, self.n_heads, self.head_size)
         value = v.view(B, T, self.n_heads, self.head_size)
 
-        query, key = self.rope(query, key, freqs_cis)
+        query, key = apply_rope(query, key, freqs_cis)
 
         kv_cache.write(meta, layer_id, key, value)
 
@@ -64,7 +63,8 @@ class Attention(nn.Module):
     def _sdpa_attention(self, query, kv_cache, meta, layer_id, mask):
         key, value = kv_cache.read(meta, layer_id)
         query, key, value = query.transpose(1, 2), key.transpose(1, 2), value.transpose(1, 2)
-        if max(meta.start_positions) == 0:
+        # all requests don't have cached tokens
+        if not meta.has_cached:
             out = F.scaled_dot_product_attention(query, key, value, is_causal=True)
         else:
             out = F.scaled_dot_product_attention(query, key, value, attn_mask=mask)
@@ -75,7 +75,7 @@ class Attention(nn.Module):
         if query.shape[1] > 1:
             return self._sdpa_attention(query, kv_cache, meta, layer_id, mask)
         from kernels.paged_attention import paged_attention_decode
-        return paged_attention_decode(query, kv_cache, meta.block_table, meta.seq_lens, layer_id)
+        return paged_attention_decode(query, kv_cache.k_cache, kv_cache.v_cache, meta.block_table, meta.seq_lens, layer_id)
 
     def _select_attention(self, attention: AttentionBackend):
         # which implementation runs is decided by the caller

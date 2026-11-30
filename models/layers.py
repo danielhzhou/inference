@@ -2,39 +2,21 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from utils.platform import maybe_compile
-
-# RMSNorm
-def rms_norm(x, weight, eps):
-    xf = x.float()
-    norm = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)
-    norm = norm.type_as(x)
-    return norm * weight
-
-def add_rms_norm(x, residual, weight, eps):
-    # the residual add and the norm in one function, so compiling fuses them into one kernel
-    x = x + residual
-    return rms_norm(x, weight, eps), x
-
 class RMSNorm(nn.Module):
-    def __init__(self, n_embd, eps, compiled=False):
+    def __init__(self, n_embd, eps):
         super().__init__()
         self.weight = nn.Parameter(torch.ones(n_embd))
         self.eps = eps
-        self.norm = maybe_compile(rms_norm, compiled)
-        self.add_norm = maybe_compile(add_rms_norm, compiled)
 
-    def forward(self, x, residual=None):
-        if residual is None:
-            return self.norm(x, self.weight, self.eps)
-        return self.add_norm(x, residual, self.weight, self.eps)
+    def norm(self, x):
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps)
 
-# SwiGLU
-def silu_mul(gate, values):
-    return F.silu(gate) * values
+    def forward(self, x):
+        output = self.norm(x.float()).type_as(x)
+        return output * self.weight
 
 class FeedForward(nn.Module):
-    def __init__(self, n_embd, multiple_of, compiled=False):
+    def __init__(self, n_embd, multiple_of):
         super().__init__()
         hidden_dim = int(n_embd * 8 / 3)
         hidden_dim = multiple_of * ((hidden_dim + multiple_of - 1) // multiple_of)
@@ -42,10 +24,12 @@ class FeedForward(nn.Module):
         self.w1 = nn.Linear(n_embd, hidden_dim, bias=False)
         self.w2 = nn.Linear(hidden_dim, n_embd, bias=False)
         self.w3 = nn.Linear(n_embd, hidden_dim, bias=False)
-        self.act = maybe_compile(silu_mul, compiled)
 
     def forward(self, x):
-        return self.w2(self.act(self.w1(x), self.w3(x)))
+        gate = F.silu(self.w1(x))
+        values = self.w3(x)
+
+        return self.w2(gate * values)
 
 # RoPE
 def precompute_complex_exponential_freqs(head_size, end, theta = 10000.0):

@@ -12,6 +12,7 @@ class StepMetadata:
     key_slots: torch.Tensor
     block_table: torch.Tensor
     seq_lens: torch.Tensor
+    has_cached: bool
 
 class PagedKVCache:
     def __init__(self, model_config, device, dtype):
@@ -113,6 +114,7 @@ class PagedKVCache:
             key_slots=key_slots,
             block_table=block_table,
             seq_lens=seq_lens.int(),
+            has_cached=max(start_positions) > 0,
         )
 
     def write(self, meta: StepMetadata, layer_idx: int, key: torch.Tensor, value: torch.Tensor) -> None:
@@ -122,11 +124,19 @@ class PagedKVCache:
         if head_size != self.head_size:
             raise ValueError("mismatch! head dim")
 
+        if self.k_cache.is_cuda:
+            # kernel for in place write for compilation
+            from kernels.kv_cache_write import kv_cache_write
+            kv_cache_write(key, value, self.k_cache, self.v_cache, meta.slots, layer_idx)
+            return
         self.k_flat[meta.slots, layer_idx] = key.reshape(B * T, n_head, head_size)
         self.v_flat[meta.slots, layer_idx] = value.reshape(B * T, n_head, head_size)
 
     def read(self, meta: StepMetadata, layer_idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
-        return self.k_flat[meta.key_slots, layer_idx], self.v_flat[meta.key_slots, layer_idx]
+        # recreate for compilation (stop in place write due to two variables sharing the same memory)
+        k_flat = self.k_cache.view(self.num_pages * self.tokens_per_page, self.n_layers, self.n_heads, self.head_size)
+        v_flat = self.v_cache.view(self.num_pages * self.tokens_per_page, self.n_layers, self.n_heads, self.head_size)
+        return k_flat[meta.key_slots, layer_idx], v_flat[meta.key_slots, layer_idx]
 
     def get_page_table(self, request_id):
         # return page table for this request

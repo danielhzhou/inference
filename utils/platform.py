@@ -1,5 +1,4 @@
 from enum import Enum
-from functools import cache
 
 import torch
 
@@ -35,7 +34,6 @@ def uses_compile(attention: AttentionBackend) -> bool:
     # compile if we are on CUDA (AttentionBackend == TRITON)
     return AttentionBackend(attention) is AttentionBackend.TRITON
 
-@cache
 def maybe_compile(fn, enabled):
     if enabled:
         return torch.compile(fn, dynamic=True, fullgraph=True)

@@ -1,9 +1,10 @@
 import torch
 import triton
 import triton.language as tl
+from torch.library import triton_op, wrap_triton
 
 @triton.jit
-def _paged_attention_decode_kernel(Q, K_CACHE, V_CACHE, BLOCK_TABLE, SEQ_LENS, OUT, layer_idx, S_PAGE: tl.constexpr, S_TOKEN: tl.constexpr, S_LAYER: tl.constexpr, S_HEAD: tl.constexpr, S_DIM: tl.constexpr, NUM_HEADS: tl.constexpr, HEAD_DIM: tl.constexpr, PAGE_SIZE: tl.constexpr, TABLE_STRIDE, SCALE: tl.constexpr):
+def _paged_attention_decode_kernel(Q, K_CACHE, V_CACHE, BLOCK_TABLE, SEQ_LENS, OUT, layer_idx, S_PAGE, S_TOKEN, S_LAYER, S_HEAD, S_DIM, NUM_HEADS: tl.constexpr, HEAD_DIM: tl.constexpr, PAGE_SIZE: tl.constexpr, TABLE_STRIDE, SCALE: tl.constexpr):
     batch_idx = tl.program_id(0)
     head_idx= tl.program_id(1)
 
@@ -43,15 +44,14 @@ def _paged_attention_decode_kernel(Q, K_CACHE, V_CACHE, BLOCK_TABLE, SEQ_LENS, O
     tl.store(OUT + query_offsets, output)
 
 
-@torch.inference_mode()
-def paged_attention_decode(query, kv_cache, block_table, seq_lens, layer_idx):
+@triton_op("engine::paged_attention_decode", mutates_args=())
+def paged_attention_decode(query: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tensor, block_table: torch.Tensor, seq_lens: torch.Tensor, layer_idx: int) -> torch.Tensor:
     B, T, H, D = query.shape
     assert T == 1, "decode only: one new token per sequence"
-    k_cache, v_cache = kv_cache.k_cache, kv_cache.v_cache
     page_size = k_cache.shape[1]
 
     q = query[:, 0].contiguous()
     out = torch.empty_like(q)
 
-    _paged_attention_decode_kernel[(B, H)](q, k_cache, v_cache, block_table, seq_lens, out, layer_idx, *k_cache.stride(), NUM_HEADS=H, HEAD_DIM=D, PAGE_SIZE=page_size, TABLE_STRIDE=block_table.stride(0), SCALE=D**-0.5, num_warps=4)
+    wrap_triton(_paged_attention_decode_kernel)[(B, H)](q, k_cache, v_cache, block_table, seq_lens, out, layer_idx, *k_cache.stride(), NUM_HEADS=H, HEAD_DIM=D, PAGE_SIZE=page_size, TABLE_STRIDE=block_table.stride(0), SCALE=D**-0.5, num_warps=4)
     return out.unsqueeze(1)
