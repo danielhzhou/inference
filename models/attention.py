@@ -74,8 +74,8 @@ class Attention(nn.Module):
         # decode only. if T > 1, call SDPA
         if query.shape[1] > 1:
             return self._sdpa_attention(query, kv_cache, meta, layer_id, mask)
-        from kernels.paged_attention import paged_attention_decode
-        return paged_attention_decode(query, kv_cache.k_cache, kv_cache.v_cache, meta.block_table, meta.seq_lens, layer_id)
+        from kernels.paged_attention import paged_flash_decode
+        return paged_flash_decode(query, kv_cache.k_cache, kv_cache.v_cache, meta.block_table, meta.seq_lens, layer_id)
 
     def _select_attention(self, attention: AttentionBackend):
         # which implementation runs is decided by the caller
