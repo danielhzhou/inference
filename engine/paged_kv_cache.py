@@ -15,10 +15,10 @@ class StepMetadata:
     has_cached: bool
 
 class PagedKVCache:
-    def __init__(self, model_config, device, dtype):
+    def __init__(self, model_config, device, dtype, total_bytes=4 * 1024**3):
         # llama2 params
         self.page_map = defaultdict(list) # request -> page numbers of pages allocated
-        self.total_bytes = 4 * 1024**3 # 4 GiB
+        self.total_bytes = total_bytes
         self.n_layers = model_config.n_layers
         self.n_heads = model_config.n_heads
         self.head_size = model_config.head_size

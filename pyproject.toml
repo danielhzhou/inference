@@ -8,12 +8,12 @@ dependencies = [
     "torch>=2.8",
     "transformers>=4.56",
     "safetensors>=0.4",
+    "sentencepiece",
 ]
 
 [dependency-groups]
 bench = [
     "modal",
-    "sentencepiece",
 ]
 
 [tool.uv]
