@@ -1,6 +1,6 @@
-# Llama 2 7B Inference Engine
+# Inference Engine
 
-Llama 2 7B built from scratch in PyTorch, with a serving scheduler, continuous batching, and a paged KV cache.
+Inference engine matching vLLM inference speed for Llama2-7B
 
 ## Benchmark
 
@@ -23,35 +23,16 @@ See [benchmarks/benchmark.py](benchmarks/benchmark.py) for the benchmark.
 | 4 × 2048 | 512 | 7.01 / 6.90 | 73.1 / 74.2 |
 | 32 × 128 | 4,096 | 6.22 / 6.09 | 658.5 / 673.1 |
 
-Within 2% of vLLM at batch 4–32 (0.3% faster at 8×128), and 5–6% slower at batch 1
+Within 2% of vLLM at batch 4–32 (0.3% faster at 8×128), and 5–6% slower at batch 1.
 
-## Code
+## Quick Start
 
-**[models/](models/)**: the Llama 2 model.
-- [config.py](models/config.py): `ModelConfig`, built from Meta's `params.json`.
-- [layers.py](models/layers.py): RMSNorm, SwiGLU feed-forward, and RoPE.
-- [attention.py](models/attention.py): attention, reading and writing the paged KV cache.
-- [llama.py](models/llama.py): transformer blocks and the full `Transformer`.
-- [loader.py](models/loader.py): `load_model`, which builds the model on the target device and dtype and loads a Meta checkpoint.
-- [old/llama_no_kv_cache.py](models/old/llama_no_kv_cache.py): uncached baseline.
+```bash
+uv sync
+uv run python -m scripts.generate
+```
 
-**[engine/](engine/)**: serving.
-- [inference_engine.py](engine/inference_engine.py): `InferenceEngine`: request admission, chunked prefill batched across requests under a per-step token budget, batched decoding, greedy or temperature sampling, and a KV cache sized from free GPU memory.
-- [paged_kv_cache.py](engine/paged_kv_cache.py): KV page allocation and storage.
-- [request.py](engine/request.py): `InferenceRequest` (prompt, token limit, temperature, `ignore_eos`).
-- [config.py](engine/config.py): `EngineConfig` (batch size, prefill chunk size and token budget, GPU memory share).
-
-**[utils/platform.py](utils/platform.py)**: device and backend choices: device selection and synchronization, attention backend selection, and the torch.compile policy.
-
-**[kernels/paged_attention.py](kernels/paged_attention.py)**: Flash-Decoding (split-KV) Triton decode attention over the paged KV cache.
-
-**[kernels/kv_cache_write.py](kernels/kv_cache_write.py)**: in-place Triton KV-cache write, usable inside the compiled step.
-
-**[scripts/generate.py](scripts/generate.py)**: generation from a prompt through `InferenceEngine`.
-
-**[benchmarks/benchmark.py](benchmarks/benchmark.py)**: `InferenceEngine` vs vLLM on one Modal GPU: `modal run benchmarks/benchmark.py`.
-
-Set up the environment with [uv](https://docs.astral.sh/uv/) (`uv sync`, or `uv sync --group bench` for the benchmark scripts), then run `uv run python -m scripts.generate` from the repo root. Requires the Llama 2 7B checkpoint (with its `tokenizer.model`) in `llama-2-7b/`.
+Needs the Llama 2 7B Meta checkpoint (with its `tokenizer.model`) in `llama-2-7b/`.
 
 ```python
 from engine.config import EngineConfig
@@ -66,6 +47,29 @@ while engine.has_unfinished_requests():
     engine.step()
 print(engine.tokenizer.decode(request.generated_tokens))
 ```
+
+To run the benchmark: `uv sync --group bench`, then `modal run benchmarks/benchmark.py`.
+
+## Code
+
+- **[models/](models/)**: Llama 2 7B
+  - [llama.py](models/llama.py): transformer blocks and `Transformer`; the whole step is compiled with `torch.compile` on CUDA
+  - [attention.py](models/attention.py): attention over the paged KV cache (SDPA for prefill, Triton for decode)
+  - [layers.py](models/layers.py): RMSNorm, SwiGLU, RoPE
+  - [config.py](models/config.py): `ModelConfig`, from Meta's `params.json`
+  - [loader.py](models/loader.py): `load_model`: builds the model on the device and loads a Meta checkpoint
+  - [old/](models/old/): uncached baseline
+- **[engine/](engine/)**: serving
+  - [inference_engine.py](engine/inference_engine.py): `InferenceEngine`: scheduling, batched prefill and decode, sampling
+  - [paged_kv_cache.py](engine/paged_kv_cache.py): page allocation and per-step attention metadata
+  - [request.py](engine/request.py): `InferenceRequest`
+  - [config.py](engine/config.py): `EngineConfig`
+- **[kernels/](kernels/)**: Triton kernels
+  - [paged_attention.py](kernels/paged_attention.py): flash-decoding (split-KV) attention over the paged KV cache
+  - [kv_cache_write.py](kernels/kv_cache_write.py): in-place KV cache write
+- **[utils/platform.py](utils/platform.py)**: device, attention backend and compile selection
+- **[scripts/generate.py](scripts/generate.py)**: generate from a prompt
+- **[benchmarks/benchmark.py](benchmarks/benchmark.py)**: `InferenceEngine` vs vLLM on Modal
 
 ## Progress
 
